@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hudson River Ship Tracker — Stuyvesant, NY</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg:          #1a2035;
+      --surface:     #212d47;
+      --surface2:    #293859;
+      --border:      #334d7a;
+      --accent:      #3b82f6;
+      --accent-dim:  rgba(59,130,246,0.25);
+      --green:       #10b981;
+      --green-dim:   rgba(16,185,129,0.2);
+      --yellow:      #f59e0b;
+      --red:         #ef4444;
+      --text:        #e8eef8;
+      --muted:       #8da4c8;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Header ─────────────────────────────────────────────────── */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      gap: 12px;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      white-space: nowrap;
+    }
+    .logo .accent { color: var(--accent); }
+    .logo .anchor { font-size: 18px; }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+    .dot.connected  { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .dot.connecting { background: var(--yellow); animation: blink 1s infinite; }
+    .dot.error      { background: var(--red); }
+    @keyframes blink { 50% { opacity: 0.3; } }
+
+    /* ── Layout ─────────────────────────────────────────────────── */
+    .main { display: flex; flex: 1; overflow: hidden; }
+
+    #map { flex: 1; min-width: 0; background: #0a1628; }
+
+    /* ── Sidebar ────────────────────────────────────────────────── */
+    .sidebar {
+      width: 380px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--border);
+    }
+
+    .sb-header {
+      padding: 10px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .sb-header h2 {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .badge {
+      background: var(--accent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 20px;
+      min-width: 26px;
+      text-align: center;
+    }
+
+    /* ── Vessel list ────────────────────────────────────────────── */
+    .vessel-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      background: var(--bg);
+    }
+    .vessel-list::-webkit-scrollbar { width: 4px; }
+    .vessel-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    .vessel-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 13px;
+      margin-bottom: 7px;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .vessel-card:hover {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-dim);
+    }
+    .vessel-card.nearby {
+      border-color: var(--green);
+      background: var(--surface2);
+    }
+    .vessel-card.nearby:hover {
+      box-shadow: 0 0 0 1px var(--green-dim);
+    }
+
+    .v-name-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .v-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .v-flag { font-size: 15px; flex-shrink: 0; }
+
+    .pill {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .pill.nearby   { background: var(--green); color: #000; }
+    .pill.upriver   { background: #1a3a7a; color: #93c5fd; }
+    .pill.downriver { background: #2d1b4e; color: #c4b5fd; }
+
+    .v-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px 10px;
+    }
+    .v-field { display: flex; flex-direction: column; gap: 2px; }
+    .v-label {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .v-val { font-size: 11px; color: var(--text); }
+    .v-val.dim { color: var(--muted); }
+
+    /* ── Empty / loading state ──────────────────────────────────── */
+    .empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--muted);
+      gap: 12px;
+    }
+    .empty .icon { font-size: 36px; }
+    .empty p { font-size: 12px; line-height: 1.7; max-width: 280px; }
+    .empty a { color: var(--accent); }
+
+    /* ── Settings panel ─────────────────────────────────────────── */
+    .settings {
+      border-top: 1px solid var(--border);
+      padding: 11px 14px;
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .settings-label {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .input-row { display: flex; gap: 7px; }
+
+    input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      outline: none;
+      min-width: 0;
+    }
+    input:focus { border-color: var(--accent); }
+    input::placeholder { color: var(--muted); }
+
+    button {
+      background: var(--accent);
+      border: none;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 7px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+    button:disabled { opacity: 0.35; cursor: default; }
+
+    .hint {
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 7px;
+      line-height: 1.5;
+    }
+    .hint a { color: var(--accent); text-decoration: none; }
+    .hint a:hover { text-decoration: underline; }
+
+    /* ── Leaflet popup override ─────────────────────────────────── */
+    .leaflet-popup-content-wrapper {
+      background: #fff;
+      color: #1e293b;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+    }
+    .leaflet-popup-tip { background: #fff; }
+    .leaflet-popup-content { margin: 12px 14px; font-size: 12px; font-family: 'SF Mono', monospace; }
+
+    .popup-name { font-size: 14px; font-weight: 700; margin-bottom: 6px; color: #0f172a; }
+    .popup-row  { margin-bottom: 3px; color: #1e293b; }
+    .popup-lbl  { color: #64748b; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <span class="anchor">⚓</span>
+    HUDSON <span class="accent">&nbsp;SHIP TRACKER</span>
+  </div>
+  <div class="status-row">
+    <div class="dot" id="dot"></div>
+    <span id="statusText">Disconnected</span>
+    <span id="lastSeen" style="opacity:0.5;margin-left:4px"></span>
+  </div>
+</header>
+
+<div class="main">
+  <div id="map"></div>
+
+  <div class="sidebar">
+    <div class="sb-header">
+      <h2>Vessels in Range</h2>
+      <span class="badge" id="count">0</span>
+    </div>
+
+    <div class="vessel-list" id="vesselList">
+      <div class="empty">
+        <div class="icon">🚢</div>
+        <p>Connecting to local proxy server…</p>
+        <p>If this persists, make sure <code>server.py</code> is running.</p>
+      </div>
+    </div>
+
+    <div class="settings">
+      <div class="settings-label">Your Location</div>
+      <div class="input-row">
+        <input type="text" id="inputLat" placeholder="Lat: 42.3892 or 42°23'21&quot;N" style="flex:1" />
+        <input type="text" id="inputLon" placeholder="Lon: -73.7822 or 73°46'56&quot;W" style="flex:1" />
+        <button id="coordBtn">Set</button>
+      </div>
+      <p class="hint" id="coordHint">
+        Current: <span id="coordDisplay"></span>
+      </p>
+      <div class="settings-label" style="margin-top:10px">Connection</div>
+      <p class="hint">
+        Data via <strong>server.py</strong> on ws://localhost:8765 →
+        AISStream.io. Restart server.py to change your API key.
+      </p>
+      <pre id="debugLog" style="
+        margin-top:10px;font-size:9px;color:var(--muted);background:var(--bg);
+        border:1px solid var(--border);border-radius:4px;padding:6px 8px;
+        max-height:80px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;
+        display:none;
+      "></pre>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ── Config ──────────────────────────────────────────────────────────────────
+const _savedCoords = JSON.parse(localStorage.getItem('home_coords') || 'null');
+const HOME = _savedCoords || { lat: 42.3862, lon: -73.7515 };   // 12 Clow Lane bluff (default)
+const NEARBY_MI  = 1.5;                                 // "nearby" threshold (miles)
+const STALE_MS   = 12 * 60 * 1000;                     // remove vessel after 12 min silence
+const WS_URL     = 'ws://localhost:8765';   // local Python proxy → AISStream
+
+// Bounding box: ~14-mile stretch of the Hudson centered on Stuyvesant
+// [[minLat, minLon], [maxLat, maxLon]]
+const BBOX = [[[42.25, -73.90], [42.52, -73.63]]];
+
+// ── State ───────────────────────────────────────────────────────────────────
+const vessels = new Map();   // mmsi → vesselObj
+const markers = new Map();   // mmsi → Leaflet marker
+let ws          = null;
+let reconnTimer = null;
+
+// ── Map ─────────────────────────────────────────────────────────────────────
+const map = L.map('map', { center: [HOME.lat, HOME.lon], zoom: 12 });
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OpenStreetMap &copy; CARTO',
+  subdomains: 'abcd',
+  maxZoom: 19,
+}).addTo(map);
+
+// Home pin (kept as a variable so we can move it)
+const homeIcon = L.divIcon({
+  html: `<div title="Your location" style="
+    width:16px;height:16px;background:#2563eb;border:2.5px solid #fff;
+    border-radius:50%;box-shadow:0 0 12px rgba(37,99,235,.8)">
+  </div>`,
+  className: '', iconSize: [16,16], iconAnchor: [8,8],
+});
+const homeMarker = L.marker([HOME.lat, HOME.lon], { icon: homeIcon })
+  .addTo(map)
+  .bindPopup(`<div class="popup-name">📍 Your Location</div>${HOME.lat.toFixed(5)}, ${HOME.lon.toFixed(5)}`);
+
+function updateHomeLocation(lat, lon) {
+  HOME.lat = lat;
+  HOME.lon = lon;
+  localStorage.setItem('home_coords', JSON.stringify({ lat, lon }));
+  homeMarker.setLatLng([lat, lon]);
+  homeMarker.setPopupContent(`<div class="popup-name">📍 Your Location</div>${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+  map.panTo([lat, lon]);
+  renderList(); // recalculate distances
+}
+
+// ── MMSI → flag/country ──────────────────────────────────────────────────────
+const MID = {
+  201:'Albania',202:'Andorra',203:'Austria',204:'Portugal (Azores)',205:'Belgium',
+  206:'Belarus',207:'Bulgaria',208:'Vatican',209:'Cyprus',210:'Cyprus',
+  211:'Germany',212:'Cyprus',213:'Georgia',214:'Moldova',215:'Malta',
+  216:'Armenia',218:'Germany',219:'Denmark',220:'Denmark',224:'Spain',
+  225:'Spain',226:'France',227:'France',228:'France',229:'Malta',
+  230:'Finland',231:'Faroe Islands',232:'United Kingdom',233:'United Kingdom',
+  234:'United Kingdom',235:'United Kingdom',236:'Gibraltar',237:'Greece',
+  238:'Croatia',239:'Greece',240:'Greece',241:'Greece',242:'Morocco',
+  243:'Hungary',244:'Netherlands',245:'Netherlands',246:'Netherlands',
+  247:'Italy',248:'Malta',249:'Malta',250:'Ireland',251:'Iceland',
+  255:'Portugal (Madeira)',256:'Malta',257:'Norway',258:'Norway',259:'Norway',
+  261:'Poland',262:'Montenegro',263:'Portugal',264:'Romania',265:'Sweden',
+  266:'Sweden',267:'Slovakia',268:'San Marino',269:'Switzerland',
+  270:'Czech Republic',271:'Turkey',272:'Ukraine',273:'Russia',
+  274:'North Macedonia',275:'Latvia',276:'Estonia',277:'Lithuania',
+  278:'Slovenia',279:'Serbia',
+  301:'Anguilla',303:'United States',304:'Antigua & Barbuda',305:'Antigua & Barbuda',
+  306:'Curaçao',307:'Aruba',308:'Bahamas',309:'Bahamas',310:'Bermuda',
+  311:'Bahamas',312:'Belize',314:'Barbados',316:'Canada',319:'Cayman Islands',
+  321:'Costa Rica',323:'Cuba',325:'Dominica',327:'Dominican Republic',
+  329:'Guadeloupe',330:'Grenada',331:'Greenland',332:'Guatemala',334:'Honduras',
+  336:'Haiti',338:'United States',339:'Jamaica',341:'St Kitts & Nevis',
+  343:'St Lucia',345:'Mexico',347:'Martinique',348:'Montserrat',350:'Nicaragua',
+  351:'Panama',352:'Panama',353:'Panama',354:'Panama',355:'Panama',
+  356:'Panama',357:'Panama',358:'Puerto Rico',359:'El Salvador',
+  361:'St Pierre & Miquelon',362:'Trinidad & Tobago',364:'Turks & Caicos',
+  366:'United States',367:'United States',368:'United States',369:'United States',
+  370:'Panama',371:'Panama',372:'Panama',373:'Panama',375:'St Vincent',
+  376:'St Vincent',377:'St Vincent',378:'British Virgin Islands',
+  379:'US Virgin Islands',
+  401:'Afghanistan',403:'Saudi Arabia',405:'Bangladesh',408:'China',410:'South Korea',
+  412:'China',413:'China',416:'Taiwan',419:'India',422:'Iran',423:'Iraq',
+  425:'Pakistan',428:'Japan',431:'Japan',432:'Japan',440:'South Korea',
+  441:'South Korea',443:'Palestine',451:'Marshall Islands',452:'Kiribati',
+  455:'Micronesia',456:'Marshall Islands',457:'Palau',461:'Myanmar',
+  463:'Malaysia',466:'Maldives',467:'Oman',468:'Nauru',470:'Oman',
+  472:'Philippines',473:'Philippines',477:'Hong Kong',478:'Philippines',
+  523:'Australia',525:'Indonesia',529:'Malaysia',533:'Malaysia',
+  536:'Northern Mariana Islands',538:'Marshall Islands',540:'New Caledonia',
+  542:'New Zealand',553:'Papua New Guinea',557:'Solomon Islands',
+  559:'Vanuatu',563:'Singapore',564:'Singapore',565:'Singapore',
+  566:'Singapore',567:'Thailand',570:'Tuvalu',572:'Nauru',574:'Vietnam',
+  576:'Vanuatu',577:'Vanuatu',
+  601:'South Africa',603:'Angola',605:'Algeria',607:'France (St Paul)',
+  608:'Equatorial Guinea',609:'Ethiopia',610:'Eritrea',611:'Djibouti',
+  612:'Gabon',613:'Ghana',615:'Democratic Republic of Congo',616:'Gambia',
+  617:'Comoros',618:'France (St Paul)',619:'Guinea-Bissau',620:'Equatorial Guinea',
+  621:'Equatorial Guinea',622:'Egypt',624:'Benin',625:'Cape Verde',
+  626:'Cameroon',627:'Comoros',628:'Congo',629:'Comoros',630:'Madagascar',
+  631:'Mali',632:'Mozambique',633:'Mauritania',634:'Mauritius',635:'Malawi',
+  636:'Liberia',637:'Liberia',638:'Nigeria',642:'Libya',644:'Sierra Leone',
+  645:'Senegal',647:'São Tomé & Príncipe',648:'Seychelles',649:'Somalia',
+  650:'Sudan',654:'Tanzania',655:'Togo',656:'Tunisia',657:'Cameroon',
+  659:'Nigeria',660:'Uganda',661:'Tanzania',663:'Zimbabwe',664:'Morocco',
+  665:'Zambia',666:'Kenya',667:'Ivory Coast',669:'Namibia',
+};
+
+const FLAGS = {
+  'United States':'🇺🇸','Canada':'🇨🇦','United Kingdom':'🇬🇧','Germany':'🇩🇪',
+  'France':'🇫🇷','Italy':'🇮🇹','Spain':'🇪🇸','Netherlands':'🇳🇱','Norway':'🇳🇴',
+  'Denmark':'🇩🇰','Sweden':'🇸🇪','Finland':'🇫🇮','Greece':'🇬🇷','Portugal':'🇵🇹',
+  'Belgium':'🇧🇪','Switzerland':'🇨🇭','Austria':'🇦🇹','Poland':'🇵🇱','Turkey':'🇹🇷',
+  'Russia':'🇷🇺','Ukraine':'🇺🇦','Panama':'🇵🇦','Bahamas':'🇧🇸','Bermuda':'🇧🇲',
+  'Liberia':'🇱🇷','Malta':'🇲🇹','Cyprus':'🇨🇾','Marshall Islands':'🇲🇭',
+  'Cayman Islands':'🇰🇾','Singapore':'🇸🇬','Japan':'🇯🇵','China':'🇨🇳',
+  'South Korea':'🇰🇷','India':'🇮🇳','Brazil':'🇧🇷','Australia':'🇦🇺',
+  'Mexico':'🇲🇽','Jamaica':'🇯🇲','Antigua & Barbuda':'🇦🇬','Barbados':'🇧🇧',
+  'Trinidad & Tobago':'🇹🇹','Hong Kong':'🇭🇰','Taiwan':'🇹🇼','Belize':'🇧🇿',
+  'Marshall Islands':'🇲🇭','Tuvalu':'🇹🇻','Vanuatu':'🇻🇺',
+};
+
+function countryFromMmsi(mmsi) {
+  const mid = parseInt(String(mmsi).slice(0, 3));
+  return MID[mid] || `MID ${mid}`;
+}
+function flagFor(country) { return FLAGS[country] || '🏳️'; }
+
+// ── Ship type codes → human label ────────────────────────────────────────────
+function shipTypeLabel(t) {
+  if (!t || t === 0) return '—';
+  if (t === 30) return 'Fishing';
+  if (t === 31 || t === 32) return 'Towing / Large tow';
+  if (t === 33) return 'Dredger';
+  if (t === 34) return 'Diving ops';
+  if (t === 35) return 'Military';
+  if (t === 36) return 'Sailing';
+  if (t === 37) return 'Pleasure craft';
+  if (t >= 40 && t <= 49) return 'High-speed craft';
+  if (t === 50) return 'Pilot vessel';
+  if (t === 51) return 'Search & Rescue';
+  if (t === 52) return 'Tug';
+  if (t === 53) return 'Port tender';
+  if (t === 54) return 'Anti-pollution';
+  if (t === 55) return 'Law enforcement';
+  if (t === 58) return 'Medical transport';
+  if (t === 59) return 'Special craft';
+  if (t >= 60 && t <= 69) return 'Passenger';
+  if (t === 70) return 'Cargo';
+  if (t === 71) return 'Cargo — DG Cat A';
+  if (t === 72) return 'Cargo — DG Cat B';
+  if (t === 73) return 'Cargo — DG Cat C';
+  if (t === 74) return 'Cargo — DG Cat D';
+  if (t >= 75 && t <= 79) return 'Cargo';
+  if (t === 80) return 'Tanker';
+  if (t === 81) return 'Tanker — DG Cat A';
+  if (t === 82) return 'Tanker — DG Cat B';
+  if (t === 83) return 'Tanker — DG Cat C';
+  if (t === 84) return 'Tanker — DG Cat D';
+  if (t >= 85 && t <= 89) return 'Tanker';
+  if (t >= 90 && t <= 99) return 'Other';
+  return `Type ${t}`;
+}
+
+// ── Haversine distance (miles) ───────────────────────────────────────────────
+function distMiles(la1, lo1, la2, lo2) {
+  const R = 3958.8, r = Math.PI/180;
+  const dLa = (la2-la1)*r, dLo = (lo2-lo1)*r;
+  const a = Math.sin(dLa/2)**2 + Math.cos(la1*r)*Math.cos(la2*r)*Math.sin(dLo/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+// ── Direction (Hudson at Stuyvesant runs roughly NNE–SSW) ────────────────────
+function direction(cog) {
+  if (cog == null || cog >= 360) return null;
+  // COG 315–360 or 0–135 → northbound (upriver); 135–315 → southbound (downriver)
+  return (cog >= 315 || cog < 135) ? 'upriver' : 'downriver';
+}
+function dirLabel(d) { return d === 'upriver' ? '↑ Upriver' : '↓ Downriver'; }
+
+// ── Map icon ─────────────────────────────────────────────────────────────────
+function vesselIcon(cog, nearby) {
+  const color = nearby ? '#10b981' : '#3b82f6';
+  const rot   = (cog != null && cog < 360) ? cog : 0;
+  return L.divIcon({
+    html: `<div style="font-size:20px;line-height:1;transform:rotate(${rot}deg);
+      filter:drop-shadow(0 0 4px ${color});cursor:pointer">🚢</div>`,
+    className: '',
+    iconSize:   [22, 22],
+    iconAnchor: [11, 11],
+  });
+}
+
+// ── Popup HTML ────────────────────────────────────────────────────────────────
+function popupHTML(v) {
+  const country = countryFromMmsi(v.mmsi);
+  const flag    = flagFor(country);
+  const dist    = (v.lat && v.lon) ? distMiles(HOME.lat, HOME.lon, v.lat, v.lon).toFixed(2) : '?';
+  const dir     = direction(v.cog);
+  const speed   = v.sog != null ? `${v.sog.toFixed(1)} kn` : '—';
+  return `
+    <div class="popup-name">${flag} ${v.name || `MMSI ${v.mmsi}`}</div>
+    <div class="popup-row"><span class="popup-lbl">Flag / Registry: </span>${country}</div>
+    <div class="popup-row"><span class="popup-lbl">Destination: </span>${v.destination || '—'}</div>
+    <div class="popup-row"><span class="popup-lbl">Vessel type: </span>${shipTypeLabel(v.shipType)}</div>
+    <div class="popup-row"><span class="popup-lbl">Speed: </span>${speed}</div>
+    ${dir ? `<div class="popup-row"><span class="popup-lbl">Direction: </span>${dirLabel(dir)}</div>` : ''}
+    ${v.callSign ? `<div class="popup-row"><span class="popup-lbl">Callsign: </span>${v.callSign}</div>` : ''}
+    ${v.imo ? `<div class="popup-row"><span class="popup-lbl">IMO: </span>${v.imo}</div>` : ''}
+    <div class="popup-row"><span class="popup-lbl">Distance: </span>${dist} mi from you</div>
+  `;
+}
+
+// ── Update map marker ─────────────────────────────────────────────────────────
+function syncMarker(v) {
+  if (!v.lat || !v.lon) return;
+  const nearby = distMiles(HOME.lat, HOME.lon, v.lat, v.lon) <= NEARBY_MI;
+  const icon   = vesselIcon(v.cog, nearby);
+  if (markers.has(v.mmsi)) {
+    const m = markers.get(v.mmsi);
+    m.setLatLng([v.lat, v.lon]);
+    m.setIcon(icon);
+    m.setPopupContent(popupHTML(v));
+  } else {
+    const m = L.marker([v.lat, v.lon], { icon })
+                .bindPopup(popupHTML(v))
+                .addTo(map);
+    markers.set(v.mmsi, m);
+  }
+}
+
+// ── Render sidebar list ──────────────────────────────────────────────────────
+function renderList() {
+  const list = document.getElementById('vesselList');
+  const all  = [...vessels.values()].filter(v => v.lat && v.lon);
+  all.sort((a, b) =>
+    distMiles(HOME.lat, HOME.lon, a.lat, a.lon) -
+    distMiles(HOME.lat, HOME.lon, b.lat, b.lon)
+  );
+
+  document.getElementById('count').textContent = all.length;
+
+  if (!all.length) {
+    list.innerHTML = `<div class="empty">
+      <div class="icon">🔍</div>
+      <p>Connected. Listening for vessels in your stretch of the Hudson…<br><br>
+         Commercial traffic can be sparse — check back in a few minutes.</p>
+    </div>`;
+    return;
+  }
+
+  list.innerHTML = all.map(v => {
+    const country = countryFromMmsi(v.mmsi);
+    const flag    = flagFor(country);
+    const dist    = distMiles(HOME.lat, HOME.lon, v.lat, v.lon);
+    const nearby  = dist <= NEARBY_MI;
+    const dir     = direction(v.cog);
+    const speed   = v.sog != null ? `${v.sog.toFixed(1)} kn` : '—';
+    const dest    = v.destination?.trim() || '—';
+    const type    = shipTypeLabel(v.shipType);
+
+    return `
+    <div class="vessel-card ${nearby ? 'nearby' : ''}" onclick="focusVessel(${v.mmsi})">
+      <div class="v-name-row">
+        <span class="v-flag">${flag}</span>
+        <span class="v-name">${v.name || `MMSI ${v.mmsi}`}</span>
+        ${nearby ? '<span class="pill nearby">NEARBY</span>' : ''}
+        ${dir ? `<span class="pill ${dir}">${dirLabel(dir)}</span>` : ''}
+      </div>
+      <div class="v-grid">
+        <div class="v-field">
+          <span class="v-label">Flag / Registry</span>
+          <span class="v-val">${country}</span>
+        </div>
+        <div class="v-field">
+          <span class="v-label">Destination</span>
+          <span class="v-val ${dest === '—' ? 'dim' : ''}">${dest}</span>
+        </div>
+        <div class="v-field">
+          <span class="v-label">Vessel / Cargo Type</span>
+          <span class="v-val ${type === '—' ? 'dim' : ''}">${type}</span>
+        </div>
+        <div class="v-field">
+          <span class="v-label">Speed · Distance</span>
+          <span class="v-val">${speed} · ${dist.toFixed(1)} mi</span>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ── Focus vessel on map ───────────────────────────────────────────────────────
+function focusVessel(mmsi) {
+  const v = vessels.get(mmsi);
+  if (!v?.lat || !v?.lon) return;
+  map.flyTo([v.lat, v.lon], 14, { duration: 1.2 });
+  markers.get(mmsi)?.openPopup();
+}
+
+// ── Process AIS message ───────────────────────────────────────────────────────
+function handleMsg(msg) {
+  const mmsi = msg?.MetaData?.MMSI;
+  if (!mmsi) return;
+
+  const v = vessels.get(mmsi) || { mmsi };
+
+  if (msg.MessageType === 'PositionReport') {
+    const pr = msg.Message?.PositionReport;
+    if (pr) {
+      v.lat  = pr.Latitude  ?? msg.MetaData?.latitude  ?? v.lat;
+      v.lon  = pr.Longitude ?? msg.MetaData?.longitude ?? v.lon;
+      v.sog  = pr.Sog;
+      v.cog  = pr.Cog;
+      v.name = v.name || (msg.MetaData?.ShipName?.trim() || null);
+      v.seenAt = Date.now();
+    }
+  } else if (msg.MessageType === 'ShipStaticData') {
+    const sd = msg.Message?.ShipStaticData;
+    if (sd) {
+      v.name        = sd.Name?.trim()        || v.name   || null;
+      v.callSign    = sd.CallSign?.trim()    || v.callSign;
+      v.imo         = sd.ImoNumber           || sd.Imo   || v.imo;
+      v.destination = sd.Destination?.trim() || v.destination;
+      v.shipType    = sd.Type                ?? v.shipType;
+      if (!v.lat && msg.MetaData?.latitude) {
+        v.lat = msg.MetaData.latitude;
+        v.lon = msg.MetaData.longitude;
+      }
+      v.seenAt = v.seenAt || Date.now();
+    }
+  }
+
+  vessels.set(mmsi, v);
+  syncMarker(v);
+  renderList();
+
+  const now = new Date();
+  document.getElementById('lastSeen').textContent =
+    `Last update ${now.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' })}`;
+}
+
+// ── WebSocket management ──────────────────────────────────────────────────────
+const debugLines = [];
+function logDebug(msg) {
+  const ts = new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+  debugLines.unshift(`${ts}  ${msg}`);
+  if (debugLines.length > 20) debugLines.length = 20;
+  const el = document.getElementById('debugLog');
+  if (el) { el.textContent = debugLines.join('\n'); el.style.display = 'block'; }
+}
+
+function setStatus(state, text) {
+  document.getElementById('dot').className       = `dot ${state}`;
+  document.getElementById('statusText').textContent = text;
+}
+
+function connect() {
+  if (ws) { ws.close(); ws = null; }
+  clearTimeout(reconnTimer);
+  setStatus('connecting', 'Connecting…');
+
+  ws = new WebSocket(WS_URL);
+
+  ws.onopen = () => {
+    setStatus('connected', 'Live');
+    // No subscription needed — server.py handles AISStream auth and filtering
+  };
+
+  ws.onmessage = evt => {
+    try {
+      const data = JSON.parse(evt.data);
+      // Surface any server-side error message prominently
+      if (data.error || data.Error || data.message) {
+        const msg = data.error || data.Error || data.message;
+        setStatus('error', `Server: ${msg}`);
+        logDebug(`Server error: ${msg}`);
+        return;
+      }
+      handleMsg(data);
+    } catch(e) {
+      logDebug(`Parse error: ${e.message} — raw: ${evt.data?.slice(0,120)}`);
+    }
+  };
+
+  ws.onerror = (e) => {
+    setStatus('error', 'Connection error');
+    logDebug('WebSocket error event fired');
+  };
+
+  ws.onclose = (evt) => {
+    const reason = evt.reason ? ` — ${evt.reason}` : '';
+    const codeMap = { 1000:'Normal close', 1001:'Server going away', 1006:'Network error (no close frame)', 1008:'Policy violation / auth rejected', 1011:'Server internal error' };
+    const codeDesc = codeMap[evt.code] || `Code ${evt.code}`;
+    logDebug(`Closed: ${codeDesc}${reason}`);
+
+    // Don't loop on auth failures
+    const isAuthError = evt.code === 1008 || /invalid|unauthorized|api.?key/i.test(evt.reason);
+    if (isAuthError) {
+      setStatus('error', `Proxy auth error (${codeDesc}) — is server.py running with a valid key?`);
+      return;
+    }
+
+    setStatus('error', `Disconnected (${codeDesc}) — retrying in 15 s`);
+    reconnTimer = setTimeout(() => connect(), 15_000);
+  };
+}
+
+// ── Stale vessel cleanup (every 2 min) ────────────────────────────────────────
+setInterval(() => {
+  const cutoff = Date.now() - STALE_MS;
+  for (const [mmsi, v] of vessels) {
+    if (v.seenAt && v.seenAt < cutoff) {
+      vessels.delete(mmsi);
+      const m = markers.get(mmsi);
+      if (m) { map.removeLayer(m); markers.delete(mmsi); }
+    }
+  }
+  renderList();
+}, 120_000);
+
+// ── GPS coordinate input ──────────────────────────────────────────────────────
+document.getElementById('coordDisplay').textContent = `${HOME.lat.toFixed(5)}, ${HOME.lon.toFixed(5)}`;
+
+document.getElementById('coordBtn').addEventListener('click', () => {
+  // Normalize: replace comma decimal separators (e.g. "42,3862" → "42.3862"),
+  // strip degree symbols and N/S/E/W suffixes, handle negative for S/W.
+  function parseCoord(raw) {
+    const s = raw.trim();
+    const sign = /[SW]$/i.test(s) ? -1 : 1;
+
+    // DMS: e.g. "42 23 21 N", "42°23'21\"N", "42° 23' 21\" N", "42d23m21s"
+    const dms = s.match(/(\d+)[°d\s]+(\d+)['\s]+(\d+(?:\.\d+)?)["\s]*[NSEWnsew]?/);
+    if (dms) {
+      const dec = parseFloat(dms[1]) + parseFloat(dms[2]) / 60 + parseFloat(dms[3]) / 3600;
+      return dec * sign;
+    }
+
+    // Decimal degrees: normalize comma separator and strip symbols
+    const normalized = s
+      .replace(/°/g, '')
+      .replace(/[,،]/g, '.')
+      .replace(/[NSEWnsew]/g, '')
+      .replace(/\s+/g, '');
+    return parseFloat(normalized) * sign;
+  }
+  const lat = parseCoord(document.getElementById('inputLat').value);
+  const lon = parseCoord(document.getElementById('inputLon').value);
+  if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    alert('Please enter valid coordinates.\nLatitude: −90 to 90\nLongitude: −180 to 180');
+    return;
+  }
+  updateHomeLocation(lat, lon);
+  document.getElementById('coordDisplay').textContent = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  document.getElementById('inputLat').value = '';
+  document.getElementById('inputLon').value = '';
+});
+
+// ── Auto-connect on load ──────────────────────────────────────────────────────
+connect();
+</script>
+</body>
+</html>
