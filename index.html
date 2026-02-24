@@ -317,6 +317,12 @@
       <p class="hint" id="coordHint">
         Current: <span id="coordDisplay"></span>
       </p>
+      <div class="settings-label" style="margin-top:10px">Tracking Radius</div>
+      <div class="input-row">
+        <input type="number" id="inputRadius" placeholder="Miles (e.g. 15)" min="0.5" max="500" step="0.5" style="flex:1" />
+        <button id="radiusBtn">Set</button>
+      </div>
+      <p class="hint">Current: <span id="radiusDisplay"></span> mi — circle shown on map</p>
       <div class="settings-label" style="margin-top:10px">Connection</div>
       <p class="hint">
         Data via <strong>server.py</strong> on ws://localhost:8765 →
@@ -340,6 +346,8 @@ const HOME = _savedCoords || { lat: 42.3862, lon: -73.7515 };   // 12 Clow Lane 
 const NEARBY_MI  = 1.5;                                 // "nearby" threshold (miles)
 const STALE_MS   = 12 * 60 * 1000;                     // remove vessel after 12 min silence
 const WS_URL     = 'ws://localhost:8765';   // local Python proxy → AISStream
+let RADIUS_MI    = parseFloat(localStorage.getItem('radius_mi') || '15');
+if (isNaN(RADIUS_MI) || RADIUS_MI <= 0) RADIUS_MI = 15;
 
 // Bounding box: ~14-mile stretch of the Hudson centered on Stuyvesant
 // [[minLat, minLon], [maxLat, maxLon]]
@@ -372,14 +380,28 @@ const homeMarker = L.marker([HOME.lat, HOME.lon], { icon: homeIcon })
   .addTo(map)
   .bindPopup(`<div class="popup-name">📍 Your Location</div>${HOME.lat.toFixed(5)}, ${HOME.lon.toFixed(5)}`);
 
+// Radius circle — shows the tracking boundary on the map
+const radiusCircle = L.circle([HOME.lat, HOME.lon], {
+  radius: RADIUS_MI * 1609.34,
+  color: '#3b82f6', fillColor: '#3b82f6',
+  fillOpacity: 0.04, dashArray: '6 4', weight: 1.5,
+}).addTo(map);
+
+function resyncAllMarkers() {
+  for (const v of vessels.values()) syncMarker(v);
+}
+
 function updateHomeLocation(lat, lon) {
   HOME.lat = lat;
   HOME.lon = lon;
   localStorage.setItem('home_coords', JSON.stringify({ lat, lon }));
   homeMarker.setLatLng([lat, lon]);
   homeMarker.setPopupContent(`<div class="popup-name">📍 Your Location</div>${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+  radiusCircle.setLatLng([lat, lon]);
   map.panTo([lat, lon]);
+  resyncAllMarkers();
   renderList(); // recalculate distances
+  sendBBox();   // update the server's AISStream subscription
 }
 
 // ── MMSI → flag/country ──────────────────────────────────────────────────────
@@ -549,7 +571,17 @@ function popupHTML(v) {
 // ── Update map marker ─────────────────────────────────────────────────────────
 function syncMarker(v) {
   if (!v.lat || !v.lon) return;
-  const nearby = distMiles(HOME.lat, HOME.lon, v.lat, v.lon) <= NEARBY_MI;
+  const dist    = distMiles(HOME.lat, HOME.lon, v.lat, v.lon);
+  const inRange = dist <= RADIUS_MI;
+
+  // Remove marker if vessel is now outside the tracking radius
+  if (!inRange) {
+    const m = markers.get(v.mmsi);
+    if (m) { map.removeLayer(m); markers.delete(v.mmsi); }
+    return;
+  }
+
+  const nearby = dist <= NEARBY_MI;
   const icon   = vesselIcon(v.cog, nearby);
   if (markers.has(v.mmsi)) {
     const m = markers.get(v.mmsi);
@@ -567,7 +599,9 @@ function syncMarker(v) {
 // ── Render sidebar list ──────────────────────────────────────────────────────
 function renderList() {
   const list = document.getElementById('vesselList');
-  const all  = [...vessels.values()].filter(v => v.lat && v.lon);
+  const all  = [...vessels.values()]
+    .filter(v => v.lat && v.lon)
+    .filter(v => distMiles(HOME.lat, HOME.lon, v.lat, v.lon) <= RADIUS_MI);
   all.sort((a, b) =>
     distMiles(HOME.lat, HOME.lon, a.lat, a.lon) -
     distMiles(HOME.lat, HOME.lon, b.lat, b.lon)
@@ -674,6 +708,24 @@ function handleMsg(msg) {
     `Last update ${now.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' })}`;
 }
 
+// ── Bounding box helpers (browser → server) ──────────────────────────────────
+function computeBBox(lat, lon, radiusMi) {
+  const R    = 3958.8;
+  const dLat = (radiusMi / R) * (180 / Math.PI);
+  const dLon = dLat / Math.cos(lat * Math.PI / 180);
+  return [[[
+    Math.max(-90,  lat - dLat), Math.max(-180, lon - dLon),
+  ], [
+    Math.min( 90,  lat + dLat), Math.min( 180, lon + dLon),
+  ]]];
+}
+
+function sendBBox() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'setBBox', bbox: computeBBox(HOME.lat, HOME.lon, RADIUS_MI) }));
+  }
+}
+
 // ── WebSocket management ──────────────────────────────────────────────────────
 const debugLines = [];
 function logDebug(msg) {
@@ -698,7 +750,8 @@ function connect() {
 
   ws.onopen = () => {
     setStatus('connected', 'Live');
-    // No subscription needed — server.py handles AISStream auth and filtering
+    sendBBox();   // push current home + radius to server so it subscribes correctly
+    renderList(); // clears the "connecting…" placeholder
   };
 
   ws.onmessage = evt => {
@@ -755,6 +808,23 @@ setInterval(() => {
 
 // ── GPS coordinate input ──────────────────────────────────────────────────────
 document.getElementById('coordDisplay').textContent = `${HOME.lat.toFixed(5)}, ${HOME.lon.toFixed(5)}`;
+document.getElementById('radiusDisplay').textContent = RADIUS_MI;
+
+document.getElementById('radiusBtn').addEventListener('click', () => {
+  const val = parseFloat(document.getElementById('inputRadius').value);
+  if (isNaN(val) || val < 0.5 || val > 500) {
+    alert('Please enter a radius between 0.5 and 500 miles.');
+    return;
+  }
+  RADIUS_MI = val;
+  localStorage.setItem('radius_mi', RADIUS_MI);
+  document.getElementById('radiusDisplay').textContent = RADIUS_MI;
+  document.getElementById('inputRadius').value = '';
+  radiusCircle.setRadius(RADIUS_MI * 1609.34);
+  resyncAllMarkers();
+  renderList();
+  sendBBox();   // update the server's AISStream subscription
+});
 
 document.getElementById('coordBtn').addEventListener('click', () => {
   // Normalize: replace comma decimal separators (e.g. "42,3862" → "42.3862"),
